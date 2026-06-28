@@ -1,0 +1,16 @@
+random_seed: 404
+T: 24
+grid_xlsx_path: config/118bus/118_bus.xlsx
+data_dir: data/118_bus_data
+output_dir: runs
+device: auto
+hidden_dim: 256
+num_layers: 2
+pretrain_epochs: 100
+early_stop_patience: 10
+dfl_epochs: 30
+batch_size: 32
+dfl_batch_size: 16
+lr: 0.005
+dfl_lr: 0.0001
+dfl_loss_scale: 1000000.0

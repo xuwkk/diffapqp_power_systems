@@ -1,3 +1,5 @@
+"""Build shared grid, datasets, splits, loaders, and forecaster objects."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -19,7 +21,7 @@ class ExperimentData:
 
 @dataclass
 class ExperimentSplits:
-    # subsets of POSITIONAL indices in the datasets
+    # These are positional dataset indices, not global sample_start_hour_index values.
     train_idx: list[int]
     val_idx: list[int]
     test_idx: list[int]
@@ -42,12 +44,12 @@ class ExperimentLoaders:
 def split_indices(
     dataset: ContextWindowDataset,
     *,
-    seed: int,
+    random_seed: int,
 ) -> tuple[list[int], list[int], list[int]]:
     n = len(dataset)
     n_train = int(0.7 * n)
     n_val = int(0.15 * n)
-    generator = torch.Generator().manual_seed(seed)
+    generator = torch.Generator().manual_seed(random_seed)
     indices = torch.randperm(n, generator=generator).tolist()
     train = indices[:n_train]
     val = indices[n_train:n_train + n_val]
@@ -59,15 +61,17 @@ def split_matched_rolling_and_daily(
     rolling_dataset: ContextWindowDataset,
     daily_dataset: ContextWindowDataset,
     *,
-    seed: int,
+    random_seed: int,
 ) -> ExperimentSplits:
-    
-    # randomly split daily dataset into train, val, test
-    daily_train, daily_val, daily_test = split_indices(daily_dataset, seed=seed)
+    # Split non-overlapping daily samples first, then assign rolling windows
+    # only when every day touched by the window belongs to the same split.
+    daily_train, daily_val, daily_test = split_indices(
+        daily_dataset,
+        random_seed=random_seed,
+    )
     day_to_split: dict[int, str] = {}
-    
-    # the daily positional indices are exactly the day indices
-    # map each day index to the split name
+
+    # Daily positional indices are exactly day indices because starts are 0,T,2T,...
     for split_name, daily_indices in [
         ("train", daily_train),
         ("val", daily_val),
@@ -78,8 +82,7 @@ def split_matched_rolling_and_daily(
 
     rolling_splits = {"train": [], "val": [], "test": []}
     dropped = 0
-    # for the rolling dataset, it may contain two days' data
-    # we need to remove the samples that contains days in different splits to avoid data leakage
+    # Drop rolling windows that cross split boundaries to avoid leakage.
     for rolling_idx, start in enumerate(rolling_dataset.sample_start_hour_indices):
         first_day = start // rolling_dataset.T
         last_day = (start + rolling_dataset.T - 1) // rolling_dataset.T
@@ -89,11 +92,10 @@ def split_matched_rolling_and_daily(
         if None in touched_splits or len(touched_splits) != 1:
             dropped += 1
             continue
-        split_name = touched_splits.pop() 
-        rolling_splits[split_name].append(rolling_idx) # append the rolling index to the set name
+        split_name = touched_splits.pop()
+        rolling_splits[split_name].append(rolling_idx)
 
     return ExperimentSplits(
-        # these are all positional indices that can be used to pick up the samples
         train_idx=rolling_splits["train"],
         val_idx=rolling_splits["val"],
         test_idx=rolling_splits["test"],
@@ -101,33 +103,6 @@ def split_matched_rolling_and_daily(
         daily_val_idx=daily_val,
         daily_test_idx=daily_test,
         dropped_rolling=dropped,
-    )
-
-
-def apply_dfl_smoke_subset(
-    splits: ExperimentSplits,
-    rolling_dataset: ContextWindowDataset,
-    daily_dataset: ContextWindowDataset,
-    *,
-    dfl_batch_size: int,
-) -> ExperimentSplits:
-    daily_train_idx = splits.daily_train_idx[:dfl_batch_size]
-    rolling_start_to_idx = {
-        start: rolling_idx
-        for rolling_idx, start in enumerate(rolling_dataset.sample_start_hour_indices)
-    }
-    train_idx = [
-        rolling_start_to_idx[daily_dataset.sample_start_hour_indices[daily_idx]]
-        for daily_idx in daily_train_idx
-    ]
-    return ExperimentSplits(
-        train_idx=train_idx,
-        val_idx=[],
-        test_idx=[],
-        daily_train_idx=daily_train_idx,
-        daily_val_idx=[],
-        daily_test_idx=[],
-        dropped_rolling=splits.dropped_rolling,
     )
 
 
@@ -139,7 +114,7 @@ def make_loader(
     shuffle: bool,
 ) -> DataLoader:
     return DataLoader(
-        Subset(dataset, indices), # only return the samples by the new positional indices
+        Subset(dataset, indices),
         batch_size=batch_size,
         shuffle=shuffle,
         collate_fn=collate_forecast_samples,
@@ -154,6 +129,7 @@ def make_model(
     hidden_dim: int,
     num_layers: int = 2,
 ) -> ContextForecastNet:
+    # Dataset gives context dimensions; Grid gives the number of target assets.
     return ContextForecastNet(
         T=T,
         n_context_bus=dataset.context.shape[1],

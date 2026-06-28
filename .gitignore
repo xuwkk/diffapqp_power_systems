@@ -1,0 +1,29 @@
+developer_note.md
+*.log
+*.ipynb
+archived/
+*.png
+*.html
+
+# Python caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Local notebooks/checkpoints
+.ipynb_checkpoints/
+
+# Experiment outputs and datasets
+runs/
+data/bus_data/
+data/118_bus_data/
+data/Data_public/
+*.zip

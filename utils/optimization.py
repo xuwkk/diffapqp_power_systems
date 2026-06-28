@@ -11,21 +11,6 @@ import numpy as np
 Dispatch Problem (DP)
 """
 
-def add_dp_variables(m: OptModel, T: int = 24):
-    
-    m.add_variable("pg", (T, m.grid.ngen))
-    m.add_variable("ls", (T, m.grid.load.n))
-    m.add_variable("solarc", (T, m.grid.solar.n))
-    m.add_variable("windc", (T, m.grid.wind.n))
-    m.add_variable("pf", (T, m.grid.branch.n))
-    m.add_variable("es", (T, m.grid.gen.n)) # energy storage
-
-def add_dp_parameters(m: OptModel, T: int = 24):
-
-    m.add_parameter("load_forecast", (T, m.grid.load.n))
-    m.add_parameter("solar_forecast", (T, m.grid.solar.n))
-    m.add_parameter("wind_forecast", (T, m.grid.wind.n))
-    
 def add_dp_constraints(m: OptModel, T: int = 24):
     
     # Get the decision variables
@@ -101,24 +86,6 @@ def add_dp_objective(m: OptModel, T: int = 24):
 Redispacth Problem (RD)
 """
 
-def add_rd_variables(m: OptModel, T: int = 24):
-    
-    m.add_variable("delta_pg", (T, m.grid.gen.n))
-    m.add_variable("delta_pg_up", (T, m.grid.gen.n))
-    m.add_variable("delta_pg_down", (T, m.grid.gen.n))
-    m.add_variable("ls", (T, m.grid.load.n))
-    m.add_variable("solarc", (T, m.grid.solar.n))
-    m.add_variable("windc", (T, m.grid.wind.n))
-    m.add_variable("pf", (T, m.grid.branch.n))
-    m.add_variable("es", (T, m.grid.gen.n)) # energy storage
-
-def add_rd_parameters(m: OptModel, T: int = 24):
-
-    m.add_parameter("load", (T, m.grid.load.n))
-    m.add_parameter("solar", (T, m.grid.solar.n))
-    m.add_parameter("wind", (T, m.grid.wind.n))
-    m.add_parameter("pg", (T, m.grid.gen.n))
-    
 def add_rd_constraints(m: OptModel, T: int = 24):
     
     # Get the decision variables
@@ -232,21 +199,40 @@ def add_rd_objective(m: OptModel, T: int = 24):
         m.add_objective_term(cp.sum(cp.multiply(m.grid.gen.cost_delta_rd_down * base_mva, delta_pg_down[t])))
         
 def build_dp_model(grid: Grid, T: int = 24):
-    
-    m = OptModel(grid)        # initialize the model
-    
-    add_dp_variables(m, T)
-    add_dp_parameters(m, T)
+    m = OptModel(grid)
+    m.add_variable("pg", (T, grid.ngen))
+    m.add_variable("ls", (T, grid.load.n))
+    m.add_variable("solarc", (T, grid.solar.n))
+    m.add_variable("windc", (T, grid.wind.n))
+    m.add_variable("pf", (T, grid.branch.n))
+    m.add_variable("es", (T, grid.gen.n))
+    m.add_parameter("load_forecast", (T, grid.load.n))
+    m.add_parameter("solar_forecast", (T, grid.solar.n))
+    m.add_parameter("wind_forecast", (T, grid.wind.n))
     add_dp_constraints(m, T)
     add_dp_objective(m, T)
     return m
 
 def build_rd_model(grid: Grid, T: int = 24):
-    
     m = OptModel(grid)
-    
-    add_rd_variables(m, T)
-    add_rd_parameters(m, T)
+    m.add_variable("delta_pg", (T, grid.gen.n))
+    m.add_variable("delta_pg_up", (T, grid.gen.n))
+    m.add_variable("delta_pg_down", (T, grid.gen.n))
+    m.add_variable("ls", (T, grid.load.n))
+    m.add_variable("solarc", (T, grid.solar.n))
+    m.add_variable("windc", (T, grid.wind.n))
+    m.add_variable("pf", (T, grid.branch.n))
+    m.add_variable("es", (T, grid.gen.n))
+    m.add_parameter("load", (T, grid.load.n))
+    m.add_parameter("solar", (T, grid.solar.n))
+    m.add_parameter("wind", (T, grid.wind.n))
+    m.add_parameter("pg", (T, grid.gen.n))
     add_rd_constraints(m, T)
     add_rd_objective(m, T)
     return m
+
+def collect_variable_values(prob: cp.Problem) -> dict[str, object]:
+    """Return solved variable values plus the objective value."""
+    var_values = {name: variable.value for name, variable in prob.var_dict.items()}
+    var_values["objective"] = prob.value
+    return var_values

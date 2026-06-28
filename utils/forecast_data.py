@@ -1,3 +1,5 @@
+"""Dataset utilities for context-window forecasting samples."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -6,6 +8,8 @@ import numpy as np
 import torch
 from gridforge.opt import Data
 
+# Context features are shared by the three forecast heads. Calendar sin/cos
+# columns are already bounded and meaningful in their native scale.
 CONTEXT_COLUMNS = [
     "Weekday_sin",
     "Weekday_cos",
@@ -23,6 +27,7 @@ CALENDAR_CONTEXT_COLUMNS = {"Weekday_sin", "Weekday_cos", "Hour_sin", "Hour_cos"
 
 @dataclass
 class ForecastSample:
+    # Global hour where this T-hour sample starts; this stays stable after Subset.
     sample_start_hour_index: int
     context: torch.Tensor
     load: torch.Tensor
@@ -34,7 +39,7 @@ class ForecastSample:
 
 
 class ContextWindowDataset:
-    """Context-only rolling or daily 24h dataset."""
+    """Context-only rolling or daily T-hour dataset."""
 
     def __init__(
         self,
@@ -47,9 +52,10 @@ class ContextWindowDataset:
     ) -> None:
         self.T = T
         self.dtype = dtype
+        # data: (time, bus, feature+target)
         self.data = Data(grid_xlsx_path, data_dir=data_dir, sheet_names=["load", "solar", "wind"])
 
-        raw_context = np.stack([self.data.get_column(column) for column in CONTEXT_COLUMNS], axis=2)  # (no_bus, no_time, no_feature)
+        raw_context = np.stack([self.data.get_column(column) for column in CONTEXT_COLUMNS], axis=2)  # (time, bus, feature)
         self.context_mean, self.context_std = self._array_stats(raw_context, axis=(0, 1))  # (no_feature, )
         calendar_indices = [
             idx for idx, column in enumerate(CONTEXT_COLUMNS) if column in CALENDAR_CONTEXT_COLUMNS
@@ -69,6 +75,7 @@ class ContextWindowDataset:
         self.wind_normalized = self._normalize_array(self.wind, self.wind_mean, self.wind_std)
 
         ndata = self.load.shape[0]
+        # Rolling data uses every possible start hour; daily data uses 0, T, 2T, ...
         step = 1 if rolling else T
         self.sample_start_hour_indices = list(range(0, ndata - T + 1, step))
 
@@ -139,12 +146,14 @@ class ContextWindowDataset:
         )
 
     def __getitem__(self, index: int) -> ForecastSample:
+        # DataLoader/Subset pass a positional index here; the returned sample
+        # carries the corresponding global start-hour label separately.
         start = self.sample_start_hour_indices[index]
         end = start + self.T
         return ForecastSample(
             sample_start_hour_index=start,
-            context=torch.tensor(self.context[start:end], dtype=self.dtype),
-            load=torch.tensor(self.load[start:end], dtype=self.dtype),
+            context=torch.tensor(self.context[start:end], dtype=self.dtype), # (T, bus, feature)
+            load=torch.tensor(self.load[start:end], dtype=self.dtype),       # (T, bus, no_load)
             solar=torch.tensor(self.solar[start:end], dtype=self.dtype),
             wind=torch.tensor(self.wind[start:end], dtype=self.dtype),
             load_normalized=torch.tensor(self.load_normalized[start:end], dtype=self.dtype),
@@ -154,7 +163,7 @@ class ContextWindowDataset:
 
 
 def collate_forecast_samples(samples: list[ForecastSample]) -> dict[str, torch.Tensor]:
-    # control how dataloader batches samples
+    # Keep the dict format expected by the training/evaluation loops.
     return {
         "sample_start_hour_index": torch.tensor(
             [sample.sample_start_hour_index for sample in samples],

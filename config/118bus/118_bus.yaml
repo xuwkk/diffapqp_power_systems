@@ -1,0 +1,179 @@
+super_config:
+  pypower_case_name: case118
+  baseMVA: 100
+grid_config:
+  gen:
+    PMAX:
+      format: absolute
+      value: [100]
+      random_ratio: 0.3
+    PMIN:
+      format: relative
+      value: [0.1]
+      relative_to:
+        sheet: gen
+        column: PMAX
+        map_by: row
+    PG_INIT:
+      format: relative
+      value: [0.2]
+      relative_to:
+        sheet: gen
+        column: PMAX
+        map_by: row
+    RAMP_UP:
+      format: relative
+      value: [0.4]
+      relative_to:
+        sheet: gen
+        column: PMAX
+        map_by: row
+      random_ratio: 0.2
+    RAMP_DOWN:
+      format: relative
+      value: [0.5]
+      relative_to:
+        sheet: gen
+        column: PMAX
+        map_by: row
+      random_ratio: 0.2
+    RAMP_UP_RD:
+      format: relative
+      value: [0.2]
+      relative_to:
+        sheet: gen
+        column: RAMP_UP
+        map_by: row
+    RAMP_DOWN_RD:
+      format: relative
+      value: [0.2]
+      relative_to:
+        sheet: gen
+        column: RAMP_DOWN
+        map_by: row
+    COST_ES:
+      format: relative
+      value: [5]
+      relative_to:
+        sheet: gen
+        column: COST_FIRST
+        map_by: row
+    COST_DELTA_RD_UP:
+      format: relative
+      value: [8]
+      relative_to:
+        sheet: gen
+        column: COST_FIRST
+        map_by: row
+    COST_DELTA_RD_DOWN:
+      format: relative
+      value: [2]
+      relative_to:
+        sheet: gen
+        column: COST_FIRST
+        map_by: row
+  branch:
+    TAP:
+      format: absolute
+      value: [0.0]
+    SHIFT:
+      format: absolute
+      value: [0.0]
+    BR_B:
+      format: absolute
+      value: [0.0]
+  load:
+    BUS_IDX:
+      format: relative
+      value: [1]
+      relative_to:
+        bus_type: [4]  # all buses with positive load are included
+    PMAX:
+      format: relative
+      value: [1.0]
+      relative_to:
+        sheet: bus
+        column: PD
+        map_by: bus_idx
+    SHED_COST:
+      format: relative
+      value: [30.0]
+      random_ratio: 0.2
+      relative_to:
+        sheet: gen
+        column: COST_FIRST
+        aggregate: max
+  solar:
+    BUS_IDX:
+      format: relative
+      value: [0.2]
+      relative_to:
+        bus_type: [2]  # randomly select 20% PV buses as solar buses 
+      group: renewable
+      remove_gen: true # remove the existing generator at the selected buses
+    PMAX:
+      format: relative
+      value: [1.0]
+      relative_to:
+        sheet: gen
+        column: PMAX
+        map_by: bus_idx
+    CURTAIL_COST:
+      format: relative
+      relative_to:
+        sheet: gen
+        column: COST_FIRST
+        aggregate: max
+      random_ratio: 0.2
+      value: [15.0]
+  wind:
+    BUS_IDX:
+      format: relative
+      value: [0.2]
+      relative_to:
+        bus_type: [2]  # randomly select 20% wind buses as wind buses
+      group: renewable
+      remove_gen: true
+    PMAX:
+      format: relative
+      value: [1.0]
+      relative_to:
+        sheet: gen
+        column: PMAX
+        map_by: bus_idx
+    CURTAIL_COST:
+      format: relative
+      relative_to:
+        sheet: gen
+        column: COST_FIRST
+        aggregate: max
+      random_ratio: 0.2
+      value: [10.0]
+rescale:
+  load_to_active_supply_ratio: # the ratio of load to total active supply (generation + renewable)
+    target:
+      sheet: load
+      column: PMAX
+      aggregate: sum
+      filter:
+        STATUS: 1
+    ratio: 0.75
+    sources:
+      gen:
+        sheet: gen
+        column: PMAX
+        aggregate: sum
+        filter:
+          STATUS: 1
+      solar:
+        sheet: solar
+        column: PMAX
+        aggregate: sum
+        filter:
+          STATUS: 1
+      wind:
+        sheet: wind
+        column: PMAX
+        aggregate: sum
+        filter:
+          STATUS: 1
