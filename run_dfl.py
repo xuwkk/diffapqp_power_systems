@@ -39,7 +39,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Run decision-focused fine-tuning from an accuracy-trained forecaster.")
     parser.add_argument("--config", default="config/118bus/118_bus_exp.yaml", type=str)
     parser.add_argument("--device", default="cpu", type=str)
-    parser.add_argument("--solver", default="Clarabel", type=str, choices=["Clarabel", "SCS"])
+    parser.add_argument("--solver", default="Clarabel", type=str)
     parser.add_argument("--dfl-mode", default="closed-loop", choices=["closed-loop", "counterfactual"])
     parser.add_argument("--layer-type", default="cvxpylayers", choices=["cvxpylayers", "diffapqp"])
     parser.add_argument("--dfl-epochs", default=10, type=int)
@@ -180,24 +180,31 @@ def main() -> None:
     # are passed to ed
     # record into a dictionary with unique index as key
     if args.dfl_mode == "counterfactual":
-        true_ed_cost_dict = {}
-        true_solver_args = {"solve_method": "GUROBI"}
-        for sample in data.daily_dataset:
-            load_true = (sample.load.numpy() / data.grid.baseMVA)
-            solar_true = (sample.solar.numpy() / data.grid.baseMVA)
-            wind_true = (sample.wind.numpy() / data.grid.baseMVA)
-            ed_result = solve_ed_cvxpy(
-                data.grid,
-                args.T,
-                load_true,
-                solar_true,
-                wind_true,
-                true_solver_args,
-            )
-            true_ed_cost_dict[int(sample.sample_start_hour_index)] = float(ed_result["cost"])
+        true_ed_cost_path = Path("runs/true_ed_cost_labels.pt")
+        if true_ed_cost_path.exists():
+            true_ed_cost_dict = torch.load(true_ed_cost_path, map_location="cpu")["true_ed_cost_dict"]
+        else:
+            true_ed_cost_dict = {}
+            true_solver_args = {"solve_method": "GUROBI"}
+            true_ed_cost_path.parent.mkdir(parents=True, exist_ok=True)
+            for sample in data.daily_dataset:
+                load_true = (sample.load.numpy() / data.grid.baseMVA)
+                solar_true = (sample.solar.numpy() / data.grid.baseMVA)
+                wind_true = (sample.wind.numpy() / data.grid.baseMVA)
+                ed_result = solve_ed_cvxpy(
+                    data.grid,
+                    args.T,
+                    load_true,
+                    solar_true,
+                    wind_true,
+                    true_solver_args,
+                )
+                true_ed_cost_dict[int(sample.sample_start_hour_index)] = float(ed_result["cost"])
+            torch.save({"true_ed_cost_dict": true_ed_cost_dict}, true_ed_cost_path)
         print_key_values(
             "Counterfactual Labels",
             [
+                ("path", true_ed_cost_path),
                 ("n_daily_samples", len(true_ed_cost_dict)),
                 ("example_start_hour", next(iter(true_ed_cost_dict.keys()))),
             ],

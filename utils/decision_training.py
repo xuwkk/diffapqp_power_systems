@@ -10,6 +10,7 @@ from utils.forecast_model import ContextForecastNet
 from utils.optimization_layers import TorchGridConstants, recompute_rd_cost, recompute_ed_cost
 
 import copy
+from tqdm import tqdm
 from utils.train_utils import (AccuracyMetrics, move_batch_to_device, TimeMetrics, 
                             DecisionMetrics, DecisionMetricsCounterfactual, 
                             ResourceUsageSampler, 
@@ -444,7 +445,7 @@ def fit_decision_model(
         else:
             raise ValueError(f"Invalid layer type: {layer_type}")
             
-        for batch in train_loader:
+        for batch in tqdm(train_loader, desc=f"Epoch {epoch + 1}/{epochs} train", leave=False):
             batch = move_batch_to_device(batch, device)
             
             if dfl_mode == "counterfactual":
@@ -485,7 +486,7 @@ def fit_decision_model(
             train_resource_metrics.update(train_cpu_stats, train_memory_stats)
             
         model.eval()
-        for batch in val_loader:
+        for batch in tqdm(val_loader, desc=f"Epoch {epoch + 1}/{epochs} val", leave=False):
             batch = move_batch_to_device(batch, device)
             if dfl_mode == "counterfactual":
                 # ! make sure the true_ed_cost_list is in the same order as the batch
@@ -591,7 +592,7 @@ def fit_decision_model(
     test_resource_metrics = ResourceMetrics()
     
     model.eval()
-    for batch in test_loader:
+    for batch in tqdm(test_loader, desc="Test", leave=False):
         batch = move_batch_to_device(batch, device)
         if dfl_mode == "counterfactual":
             # ! make sure the true_ed_cost_list is in the same order as the batch
