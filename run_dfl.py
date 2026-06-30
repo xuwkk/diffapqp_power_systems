@@ -42,7 +42,7 @@ def main() -> None:
     parser.add_argument("--solver", default="Clarabel", type=str)
     parser.add_argument("--dfl-mode", default="closed-loop", choices=["closed-loop", "counterfactual"])
     parser.add_argument("--layer-type", default="cvxpylayers", choices=["cvxpylayers", "diffapqp"])
-    parser.add_argument("--dfl-epochs", default=10, type=int)
+    # parser.add_argument("--dfl-epochs", default=10, type=int)
     
     # diffapqp only arguments
     parser.add_argument("--reduced-kkt", action="store_true", default=False)  # for diffapqp only
@@ -57,7 +57,7 @@ def main() -> None:
     config["solver"] = cli_args.solver
     config["dfl_mode"] = cli_args.dfl_mode
     config["layer_type"] = cli_args.layer_type
-    config["dfl_epochs"] = cli_args.dfl_epochs
+    # config["dfl_epochs"] = cli_args.dfl_epochs
     config["reduced_kkt"] = cli_args.reduced_kkt
     config["warm_start"] = cli_args.warm_start
     config["update"] = cli_args.update
