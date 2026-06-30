@@ -139,27 +139,28 @@ def forward_pass_cvxpylayers(
             pg_ed,
             solver_args=solver_args_value,
         )
-    forward_pass_opt_time = time() - start_time
-    
-    """
-    Backward pass
-    """
-    start_time = time()
-    if dfl_mode == "closed-loop":
-        # Compute per-sample end-to-end RD cost.
         rd_cost = recompute_rd_cost(
             constants,
             pg_ed, delta_pg_rd, delta_pg_up_rd, delta_pg_down_rd,
             rd_ls_rd, rd_solarc_rd, rd_windc_rd, rd_es_rd,
         )
-        decision_metrics.update(rd_cost, with_backward=with_backward, dfl_loss_scale=dfl_loss_scale)
     elif dfl_mode == "counterfactual":
-        # compute the ED cost
         ed_cost = recompute_ed_cost(
             constants,
             pg_ed, pg_ls, pg_solarc, pg_windc, pg_es,
         )
         true_cost_tensor = torch.as_tensor(true_ed_cost_list, dtype=ed_cost.dtype, device=ed_cost.device)
+    forward_pass_opt_time = time() - start_time
+    
+    """
+    Backward pass
+    """
+    # Decision-cost construction above is counted as forward time; backward time
+    # starts at the metric update because that is where cost.backward() happens.
+    start_time = time()
+    if dfl_mode == "closed-loop":
+        decision_metrics.update(rd_cost, with_backward=with_backward, dfl_loss_scale=dfl_loss_scale)
+    elif dfl_mode == "counterfactual":
         decision_metrics.update(ed_cost, true_cost=true_cost_tensor, with_backward=with_backward, 
                                 dfl_loss_scale=dfl_loss_scale)
     backward_pass_time = time() - start_time
@@ -286,27 +287,28 @@ def forward_pass_diffapqp(
         
     else:
         raise ValueError(f"Invalid dfl_mode: {dfl_mode}")
-    forward_pass_opt_time = time() - start_time
-    
-    """
-    Backward pass
-    """
-    start_time = time()
-    # Compute per-sample end-to-end RD cost.
+
     if dfl_mode == "closed-loop":
-        # end-to-end cost
         rd_cost = recompute_rd_cost(
             constants,
             pg_ed, delta_pg_rd, delta_pg_up_rd, delta_pg_down_rd,
             rd_ls_rd, rd_solarc_rd, rd_windc_rd, rd_es_rd,
         )
-        
+    elif dfl_mode == "counterfactual":
+        true_cost_tensor = torch.as_tensor(true_ed_cost_list, dtype=optimal_value.dtype, device=optimal_value.device)
+        scaled_optimal_value = optimal_value * dfl_loss_scale
+    forward_pass_opt_time = time() - start_time
+    
+    """
+    Backward pass
+    """
+    # Decision-cost construction above is counted as forward time; backward time
+    # starts at the metric update because that is where cost.backward() happens.
+    start_time = time()
+    if dfl_mode == "closed-loop":
         decision_metrics.update(rd_cost, with_backward=with_backward, dfl_loss_scale=dfl_loss_scale)
     elif dfl_mode == "counterfactual":
-        # the value layer has already returned the optimal value
-        true_cost_tensor = torch.as_tensor(true_ed_cost_list, dtype=optimal_value.dtype, device=optimal_value.device)
-        # to avoid divided twice
-        decision_metrics.update(optimal_value * dfl_loss_scale, true_cost=true_cost_tensor, with_backward=with_backward, 
+        decision_metrics.update(scaled_optimal_value, true_cost=true_cost_tensor, with_backward=with_backward, 
                                 dfl_loss_scale=dfl_loss_scale)
     
     backward_pass_time = time() - start_time
