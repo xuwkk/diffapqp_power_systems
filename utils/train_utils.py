@@ -118,7 +118,7 @@ class DecisionMetrics:
         self.total_cost = 0.0
         self.cost = 0.0
     
-    def update(self, cost: torch.Tensor, with_backward: bool = False, dfl_loss_scale: float = 1.0) -> None:
+    def update(self, cost: torch.Tensor, with_backward: bool = False, dfl_loss_scale: float = 1.0) -> torch.Tensor:
         # Cost is expected as per-sample values with shape (batch,).
         if cost.ndim != 1:
             raise ValueError(f"Expected per-sample cost tensor with shape (batch,), got {tuple(cost.shape)}")
@@ -130,12 +130,12 @@ class DecisionMetrics:
         # so we do not need to divide it again
         # but we store the actual RD cost for reporting
         
-        if with_backward:
-            # ! backward pass is based on the scaled dfl loss
-            (torch.mean(cost) / dfl_loss_scale ).backward()
+        # ! backward pass is based on the scaled dfl loss
+        loss = torch.mean(cost) / dfl_loss_scale
         
         # ! the reported cost is the actual RD cost
         self.total_cost += float(torch.sum(cost.detach()).item()) 
+        return loss
     
     def average(self) -> float:
         self.cost = self.total_cost / max(self.n_samples, 1)
@@ -145,17 +145,15 @@ class DecisionMetricsCounterfactual:
         self.n_samples = 0
         self.cost = 0.0
     
-    def update(self, cost: torch.Tensor, true_cost: float, with_backward: bool = False, dfl_loss_scale: float = 1.0) -> None:
+    def update(self, cost: torch.Tensor, true_cost: float, with_backward: bool = False, dfl_loss_scale: float = 1.0) -> torch.Tensor:
         # the cost is actual 
         n_samples = int(cost.shape[0])
         self.n_samples += n_samples
         
-        cost = torch.mean((cost / dfl_loss_scale - true_cost / dfl_loss_scale) ** 2)
+        loss = torch.mean((cost / dfl_loss_scale - true_cost / dfl_loss_scale) ** 2)
         
-        if with_backward:
-            cost.backward()
-        
-        self.cost += float(cost.detach().item() * n_samples)
+        self.cost += float(loss.detach().item() * n_samples)
+        return loss
     
     def average(self) -> float:
         self.cost /= max(self.n_samples, 1)
@@ -165,13 +163,19 @@ class TimeMetrics:
     def __init__(self) -> None:
         self.forward_pass_nn_time = 0.0
         self.forward_pass_opt_time = 0.0
+        self.backward_pass_opt_time = 0.0
+        self.backward_pass_nn_time = 0.0
         self.backward_pass_time = 0.0
     
     def update(self, forward_pass_nn_time: float, 
             forward_pass_opt_time: float, 
-            backward_pass_time: float = 0.0) -> None:
+            backward_pass_time: float = 0.0,
+            backward_pass_opt_time: float = 0.0,
+            backward_pass_nn_time: float = 0.0) -> None:
         self.forward_pass_nn_time += forward_pass_nn_time
         self.forward_pass_opt_time += forward_pass_opt_time
+        self.backward_pass_opt_time += backward_pass_opt_time
+        self.backward_pass_nn_time += backward_pass_nn_time
         self.backward_pass_time += backward_pass_time
 
 
