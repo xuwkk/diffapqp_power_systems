@@ -25,6 +25,8 @@ from time import time
 def backward_through_opt_and_model(
     loss: torch.Tensor,
     forecast_tensors: tuple[torch.Tensor, torch.Tensor, torch.Tensor],
+    sample_start_hour_index = None, # for storing the gradients through the opt layer(s)
+    grad_metrics = None,
 ) -> tuple[float, float]:
     # First differentiate the optimization/value loss with respect to the
     # forecast inputs; then propagate those forecast gradients through the NN.
@@ -36,6 +38,15 @@ def backward_through_opt_and_model(
         allow_unused=True,
     )
     backward_pass_opt_time = time() - start_time
+    
+    if grad_metrics is not None and sample_start_hour_index is not None:
+        indices = sample_start_hour_index.detach().cpu().tolist()
+        load_grad, solar_grad, wind_grad = forecast_grads
+
+        for row, idx in enumerate(indices):
+            grad_metrics["load_grad"][int(idx)] = load_grad[row].detach().cpu()
+            grad_metrics["solar_grad"][int(idx)] = solar_grad[row].detach().cpu()
+            grad_metrics["wind_grad"][int(idx)] = wind_grad[row].detach().cpu()
 
     safe_forecast_grads = tuple(
         torch.zeros_like(forecast) if grad is None else grad
@@ -43,6 +54,7 @@ def backward_through_opt_and_model(
     )
 
     start_time = time()
+    # propagates those gradients backward through the NN
     torch.autograd.backward(forecast_tensors, safe_forecast_grads)
     backward_pass_nn_time = time() - start_time
 
@@ -123,10 +135,11 @@ def forward_pass_cvxpylayers(
     # The following are never used for cvxpylayers
     value_layer = None,
     diffapqp_extra_forward_args: dict[str, object] = None, # include backward pass mode and args
+    gradient_metrics = None,
 ):
     
     # Forward pass for cvxpylayers with both closed-loop and counterfactual mode
-    # return the complete training trajectory for all epochs
+    # return the complete trajectory for all epochs
     
     if dfl_mode == "counterfactual":
         assert true_ed_cost_list is not None, "true_ed_cost_list must be provided for counterfactual mode"
@@ -166,12 +179,14 @@ def forward_pass_cvxpylayers(
             pg_ed,
             solver_args=solver_args_value,
         )
+        # this is the actual RD cost
         rd_cost = recompute_rd_cost(
             constants,
             pg_ed, delta_pg_rd, delta_pg_up_rd, delta_pg_down_rd,
             rd_ls_rd, rd_solarc_rd, rd_windc_rd, rd_es_rd,
         )
     elif dfl_mode == "counterfactual":
+        # this is the actual ED cost
         ed_cost = recompute_ed_cost(
             constants,
             pg_ed, pg_ls, pg_solarc, pg_windc, pg_es,
@@ -185,6 +200,7 @@ def forward_pass_cvxpylayers(
     # Decision-cost construction above is counted as forward time; backward time
     # starts at the metric update because that is where cost.backward() happens.
     start_time = time()
+    # everything passed here is not scaled
     if dfl_mode == "closed-loop":
         loss = decision_metrics.update(rd_cost, with_backward=False, dfl_loss_scale=dfl_loss_scale)
     elif dfl_mode == "counterfactual":
@@ -194,6 +210,8 @@ def forward_pass_cvxpylayers(
         backward_pass_opt_time, backward_pass_nn_time = backward_through_opt_and_model(
             loss,
             (load_pred, solar_pred, wind_pred),
+            sample_start_hour_index=batch["sample_start_hour_index"],
+            grad_metrics=gradient_metrics,
         )
     else:
         backward_pass_opt_time = 0.0
@@ -204,8 +222,8 @@ def forward_pass_cvxpylayers(
         forward_pass_nn_time,
         forward_pass_opt_time,
         backward_pass_time if with_backward else 0.0,
-        backward_pass_opt_time,
-        backward_pass_nn_time,
+        backward_pass_opt_time if with_backward else 0.0,
+        backward_pass_nn_time if with_backward else 0.0,
     )
     
     
@@ -228,6 +246,7 @@ def forward_pass_diffapqp(
     true_ed_cost_list: list[float] = None,          # ! The sequence must be in the same order as the batch
     value_layer = None,
     diffapqp_extra_forward_args: dict[str, object] = None, # include backward pass mode and args
+    gradient_metrics = None,  # store the gradients through the opt layers
 ) -> None:
     diffapqp_extra_forward_args = diffapqp_extra_forward_args or {}
     common_diffapqp_args = {
@@ -250,7 +269,7 @@ def forward_pass_diffapqp(
         assert value_layer is not None, "value_layer must be provided for counterfactual mode"
     
     # forward pass for decision focused training
-    # return the complete training trajectory for all epochs
+    # return the complete trajectory for all epochs
     
     """
     Pre-optimization forward pass
@@ -290,7 +309,7 @@ def forward_pass_diffapqp(
         )
         pg_ed = ed_result_dict["pg"]
         
-        # ED layer
+        # RD layer
         rd_result_dict, *_ = rd_layer(
             {
                 "load": batch["load"] / base_mva,
@@ -329,6 +348,7 @@ def forward_pass_diffapqp(
         raise ValueError(f"Invalid dfl_mode: {dfl_mode}")
 
     if dfl_mode == "closed-loop":
+        # not scaled
         rd_cost = recompute_rd_cost(
             constants,
             pg_ed, delta_pg_rd, delta_pg_up_rd, delta_pg_down_rd,
@@ -336,7 +356,9 @@ def forward_pass_diffapqp(
         )
     elif dfl_mode == "counterfactual":
         true_cost_tensor = torch.as_tensor(true_ed_cost_list, dtype=optimal_value.dtype, device=optimal_value.device)
-        scaled_optimal_value = optimal_value * dfl_loss_scale
+        
+        # the value layer output is scaled; we unscale it
+        unscaled_optimal_value = optimal_value * dfl_loss_scale
     forward_pass_opt_time = time() - start_time
     
     """
@@ -348,12 +370,14 @@ def forward_pass_diffapqp(
     if dfl_mode == "closed-loop":
         loss = decision_metrics.update(rd_cost, with_backward=False, dfl_loss_scale=dfl_loss_scale)
     elif dfl_mode == "counterfactual":
-        loss = decision_metrics.update(scaled_optimal_value, true_cost=true_cost_tensor, with_backward=False, 
+        loss = decision_metrics.update(unscaled_optimal_value, true_cost=true_cost_tensor, with_backward=False, 
                                        dfl_loss_scale=dfl_loss_scale)
     if with_backward:
         backward_pass_opt_time, backward_pass_nn_time = backward_through_opt_and_model(
             loss,
             (load_pred, solar_pred, wind_pred),
+            sample_start_hour_index=batch["sample_start_hour_index"],
+            grad_metrics=gradient_metrics,
         )
     else:
         backward_pass_opt_time = 0.0
@@ -365,8 +389,8 @@ def forward_pass_diffapqp(
         forward_pass_nn_time,
         forward_pass_opt_time,
         backward_pass_time if with_backward else 0.0,
-        backward_pass_opt_time,
-        backward_pass_nn_time,
+        backward_pass_opt_time if with_backward else 0.0,
+        backward_pass_nn_time if with_backward else 0.0,
     )
 
 def append_trajectory(
@@ -449,17 +473,18 @@ def fit_decision_model(
     if dfl_mode == "counterfactual":
         assert true_ed_cost_dict is not None, "true_ed_cost_dict must be provided for counterfactual mode"
     
-    # Metrics to record all the training trajectory for all epochs
+    # Metrics to record all the trajectories for all epochs
     trajectory_all_epochs = {
         # time
         "forward_pass_nn_time": [], "forward_pass_opt_time": [],
         "backward_pass_opt_time": [], "backward_pass_nn_time": [], "backward_pass_time": [],
         # mse
-        "load_mw_mse": [], "solar_mw_mse": [], "wind_mw_mse": [],
-        "all_mw_mse": [], "load_nor_mse": [], "solar_nor_mse": [], "wind_nor_mse": [], "all_nor_mse": [],
+        "load_mw_mse": [], "solar_mw_mse": [], "wind_mw_mse": [], "all_mw_mse": [], 
+        "load_nor_mse": [], "solar_nor_mse": [], "wind_nor_mse": [], "all_nor_mse": [],
         # cost
-        "cost": [],
+        "cost": [], # this might be the cost mse for counterfactual mode
         # resource usage
+        # effective_cores_mean and system_memory_peak_delta_mb are prefered
         "cpu_mean_percent": [], "cpu_peak_percent": [], "effective_cores_mean": [], "effective_cores_peak": [],
         "system_memory_baseline_mb": [], "system_memory_mean_mb": [], "system_memory_peak_mb": [],
         "system_memory_mean_delta_mb": [], "system_memory_peak_delta_mb": []
@@ -468,6 +493,12 @@ def fit_decision_model(
     train_trajectory_all_epochs = copy.deepcopy(trajectory_all_epochs)    
     val_trajectory_all_epochs = copy.deepcopy(trajectory_all_epochs)
     test_trajectory_all_epochs = copy.deepcopy(trajectory_all_epochs)
+    
+    gradient_metrics_epoch_1 = {
+                "load_grad": {}, 
+                "solar_grad": {}, 
+                "wind_grad": {}, 
+            }
 
     device = next(model.parameters()).device
     for epoch in range(epochs):
@@ -488,7 +519,7 @@ def fit_decision_model(
         
         train_resource_metrics = ResourceMetrics()
         val_resource_metrics = ResourceMetrics()
-        
+            
         if epoch == 0:
             is_train = False # we do an evaluation round for the first epoch to test the AbL model
             model.eval()
@@ -535,6 +566,7 @@ def fit_decision_model(
                     true_ed_cost_list=true_ed_cost_list,
                     diffapqp_extra_forward_args=diffapqp_extra_forward_args,
                     value_layer=value_layer,
+                    gradient_metrics=gradient_metrics_epoch_1 if epoch == 1 else None,
                 )
                 if is_train:
                     optimizer.step()
@@ -638,15 +670,13 @@ def fit_decision_model(
             f"{train_time_metrics.forward_pass_opt_time}, "
             f"{train_time_metrics.backward_pass_opt_time}, "
             f"{train_time_metrics.backward_pass_nn_time}, "
-            f"{train_time_metrics.backward_pass_time}"
         )
         print(
             "Val Time: "
             f"{val_time_metrics.forward_pass_nn_time}, "
             f"{val_time_metrics.forward_pass_opt_time}, "
-            f"{val_time_metrics.backward_pass_opt_time}, "
-            f"{val_time_metrics.backward_pass_nn_time}, "
-            f"{val_time_metrics.backward_pass_time}"
+            f"{val_time_metrics.backward_pass_opt_time}, "  # should be 0
+            f"{val_time_metrics.backward_pass_nn_time}, "   # should be 0
         )
         print("-" * 100)
     
@@ -720,4 +750,5 @@ def fit_decision_model(
         stopped_epoch,
         best_state_dict,
         best_val_cost,
+        gradient_metrics_epoch_1,
     )

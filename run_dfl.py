@@ -1,10 +1,5 @@
 """
-Decision-focused fine-tuning from an accuracy-trained forecaster.
-
-Run:
-    conda activate lao_test
-    python run_abl.py
-    python run_dfl.py
+Decision-focused fine-tuning from an accuracy-trained forecaster with CVXPYlayers or diffapqp layers.
 """
 
 from __future__ import annotations
@@ -62,19 +57,26 @@ def main() -> None:
     config["warm_start"] = cli_args.warm_start
     config["update"] = cli_args.update
     
+    # the grid search abl run stores each best model checkpoint with a unique run id
     best_abl_run_id = f"{config['hidden_dim']}_{config['num_layers']}_{config['lr']}_{config['batch_size']}"
     
-    config["output_dir"] = Path(config["output_dir"]) / f"{best_abl_run_id}"  # all the dfl results will be saved here
-    config["abl_checkpoint_path"] = config["output_dir"] / "forecaster_abl.pt"
+    # all the dfl results will be saved under the best_abl_run_id folder
+    run_dir = Path(config["output_dir"]) / f"{best_abl_run_id}"
+    config["output_dir"] = run_dir / "dfl"  
+    config["abl_checkpoint_path"] = run_dir / "forecaster_abl.pt"
     
     saving_prefix = f"{config['layer_type']}_{config['dfl_mode']}_{config['solver']}"
     if config['layer_type'] == "diffapqp":
-        saving_prefix += f"_{config['reduced_kkt']}_{config['warm_start']}_{config['update']}"
+        if config['dfl_mode'] == "closed-loop":
+            saving_prefix += f"_{config['reduced_kkt']}_{config['warm_start']}_{config['update']}"
+        elif config['dfl_mode'] == "counterfactual":
+            saving_prefix += f"_{config['warm_start']}_{config['update']}"
     
     config["dfl_checkpoint_path"] = config["output_dir"] / f"{saving_prefix}_forecaster_dfl.pt"
     config["dfl_train_trajectory_path"] = config["output_dir"] / f"{saving_prefix}_dfl_train_trajectory.pt"
     config["dfl_val_trajectory_path"] = config["output_dir"] / f"{saving_prefix}_dfl_val_trajectory.pt"
     config["dfl_test_trajectory_path"] = config["output_dir"] / f"{saving_prefix}_dfl_test_trajectory.pt"
+    config["dfl_gradient_path"] = config["output_dir"] / f"{saving_prefix}_dfl_gradient.pt"
     
     # for diffapqp, the forward pass needs reduced_kkt, mode, and mode_args, 
     # as well as warm_start and update
@@ -120,10 +122,10 @@ def main() -> None:
         "Loaded",
         [
             ("best ABL forecaster checkpoint", args.abl_checkpoint_path),
-            ("best DFL forecaster checkpoint", args.dfl_checkpoint_path),
-            ("best DFL train trajectory", args.dfl_train_trajectory_path),
-            ("best DFL val trajectory", args.dfl_val_trajectory_path),
-            ("best DFL test trajectory", args.dfl_test_trajectory_path),
+            ("DFL forecaster checkpoint saves to", args.dfl_checkpoint_path),
+            ("DFL train trajectory saves to", args.dfl_train_trajectory_path),
+            ("DFL val trajectory saves to", args.dfl_val_trajectory_path),
+            ("DFL test trajectory saves to", args.dfl_test_trajectory_path),
         ],
     )
     
@@ -136,8 +138,8 @@ def main() -> None:
     true_ed_cost_dict = None
     
     # load the optimization layers
+    # all the layers are constructed with scaled objective for stability by the dfl_loss_scale
     if args.layer_type == "cvxpylayers":
-        # each optimization objective is scaled by the dfl_loss_scale
         # the actual objective is unscaled followed by scaling before backward pass
         ed_layer, _ = build_ed_cvxpylayers(data.grid, args.T, objective_scale=args.dfl_loss_scale)
         rd_layer, _ = build_rd_cvxpylayers(data.grid, args.T, objective_scale=args.dfl_loss_scale)
@@ -153,7 +155,15 @@ def main() -> None:
     else:
         raise ValueError(f"Invalid layer type: {args.layer_type}")
     
+    # Modify the default solver arguments in lao.diffapqp
     solver_args = get_default_solver_args(args.solver)
+    if args.solver.upper() == "SCS":
+        # SCS must return "optimal" for CVXPY to save the solver cache used by update=True.
+        # The stricter LAO default often returns "optimal_inaccurate" on this ED/RD problem.
+        solver_args.update({"eps_abs": 1e-5, "eps_rel": 1e-5, "max_iters": 100000})
+    elif args.solver.upper() == "OSQP":
+        # The default 1e-5 tolerance can hit user_limit on the RD layer.
+        solver_args.update({"eps_abs": 1e-4, "eps_rel": 1e-4})
     
     if args.layer_type == "cvxpylayers":
         solver_args["solve_method"] = args.solver
@@ -178,11 +188,11 @@ def main() -> None:
     """
     # go through the daily dataset and record the true ED cost when the true profiles
     # are passed to ed
-    # record into a dictionary with unique index as key
+    # record into a dictionary with unique index as key by sample.sample_start_hour_index
     if args.dfl_mode == "counterfactual":
         true_ed_cost_path = Path("runs/true_ed_cost_labels.pt")
         if true_ed_cost_path.exists():
-            true_ed_cost_dict = torch.load(true_ed_cost_path, map_location="cpu")["true_ed_cost_dict"]
+            true_ed_cost_dict = torch.load(true_ed_cost_path, map_location="cpu", weights_only=False)["true_ed_cost_dict"]
         else:
             true_ed_cost_dict = {}
             true_solver_args = {"solve_method": "GUROBI"}
@@ -214,16 +224,18 @@ def main() -> None:
     
     # the output is a dictionary of lists of floats for 
     # the training trajectory, validation trajectory, and test trajectory
+    # actually, the dfl_epoch < early_stop_patience; so the early stop never triggers
     (train_trajectory, val_trajectory, test_trajectory, 
-    best_epoch, stopped_epoch, best_state_dict, best_val_cost) = fit_decision_model(
+    best_epoch, stopped_epoch, best_state_dict, best_val_cost,
+    gradient_metrics_epoch_1) = fit_decision_model(
         model = model,
         dataset = data.daily_dataset,
         train_loader = loaders.daily_train,
         val_loader = loaders.daily_val,
         test_loader = loaders.daily_test,
         optimizer = dfl_optimizer,
-        dfl_mode=args.dfl_mode,
-        layer_type=args.layer_type,
+        dfl_mode=args.dfl_mode,        # choose from "closed-loop", "counterfactual"
+        layer_type=args.layer_type,    # choose from "cvxpylayers", "diffapqp"
         epochs = args.dfl_epochs,
         early_stop_patience = args.early_stop_patience,
         base_mva = data.grid.baseMVA,
@@ -259,12 +271,14 @@ def main() -> None:
     torch.save(train_trajectory, args.dfl_train_trajectory_path)
     torch.save(val_trajectory, args.dfl_val_trajectory_path)
     torch.save(test_trajectory, args.dfl_test_trajectory_path)
+    torch.save(gradient_metrics_epoch_1, args.dfl_gradient_path)
     print_key_values(
-        "Trajectories",
+        "Trajectories and Gradients",
         [
             ("saved", args.dfl_train_trajectory_path),
             ("saved", args.dfl_val_trajectory_path),
             ("saved", args.dfl_test_trajectory_path),
+            ("saved", args.dfl_gradient_path),
         ],
     )
 

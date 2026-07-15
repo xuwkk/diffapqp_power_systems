@@ -249,7 +249,9 @@ def load_forecaster_checkpoint(
     path: Path,
     model: ContextForecastNet,
 ) -> dict[str, object]:
-    checkpoint = torch.load(path, map_location="cpu")
+    # Trusted local checkpoints include argparse/path metadata; PyTorch 2.6+
+    # defaults to weights_only=True, which rejects those objects.
+    checkpoint = torch.load(path, map_location="cpu", weights_only=False)
     state_dict = (
         checkpoint.get("forecaster_state_dict", checkpoint.get("model_state_dict"))
         if isinstance(checkpoint, dict)
