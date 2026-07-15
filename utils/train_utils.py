@@ -26,6 +26,7 @@ class AccuracyMetrics:
         self.load_ape_sum = 0.0
         self.solar_ape_sum = 0.0
         self.wind_ape_sum = 0.0
+        
         self.load_nonzero_count = 0
         self.solar_nonzero_count = 0
         self.wind_nonzero_count = 0
@@ -120,15 +121,11 @@ class DecisionMetrics:
     
     def update(self, cost: torch.Tensor, with_backward: bool = False, dfl_loss_scale: float = 1.0) -> torch.Tensor:
         # Cost is expected as per-sample values with shape (batch,).
+        # cost is not scaled
         if cost.ndim != 1:
             raise ValueError(f"Expected per-sample cost tensor with shape (batch,), got {tuple(cost.shape)}")
         n_samples = int(cost.shape[0])
         self.n_samples += n_samples
-        
-        # ! the cost has already been scaled by the dfl_loss_scale
-        # the rescale is for forward solution numerical stability
-        # so we do not need to divide it again
-        # but we store the actual RD cost for reporting
         
         # ! backward pass is based on the scaled dfl loss
         loss = torch.mean(cost) / dfl_loss_scale
@@ -146,10 +143,11 @@ class DecisionMetricsCounterfactual:
         self.cost = 0.0
     
     def update(self, cost: torch.Tensor, true_cost: float, with_backward: bool = False, dfl_loss_scale: float = 1.0) -> torch.Tensor:
-        # the cost is actual 
+        # the cost is not scaled
         n_samples = int(cost.shape[0])
         self.n_samples += n_samples
         
+        # rescaled cost for computing the cost mse
         loss = torch.mean((cost / dfl_loss_scale - true_cost / dfl_loss_scale) ** 2)
         
         self.cost += float(loss.detach().item() * n_samples)
@@ -177,7 +175,6 @@ class TimeMetrics:
         self.backward_pass_opt_time += backward_pass_opt_time
         self.backward_pass_nn_time += backward_pass_nn_time
         self.backward_pass_time += backward_pass_time
-
 
 class ResourceMetrics:
     def __init__(self):
@@ -222,11 +219,15 @@ class ResourceUsageSampler:
     def __init__(self, interval=RESOURCE_SAMPLE_INTERVAL_SECONDS):
         self.interval = interval
         self.cpu_samples = []
+        self.cpu_sample_durations = []
         self.memory_samples_mb = []
         self.baseline_memory_mb = np.nan
         self._running = False
         self._thread = None
         self._process = psutil.Process(os.getpid()) if psutil is not None else None
+        self._last_cpu_times = {}
+        self._last_cpu_sample_time = None
+        self._last_cpu_sample_duration = np.nan
 
     def _child_processes(self):
         if self._process is None:
@@ -236,45 +237,82 @@ class ResourceUsageSampler:
         except psutil.Error:
             return []
 
+    @staticmethod
+    def _process_key(process):
+        try:
+            return process.pid, process.create_time()
+        except psutil.Error:
+            return None
+
+    @staticmethod
+    def _process_cpu_time(process):
+        try:
+            cpu_times = process.cpu_times()
+        except psutil.Error:
+            return None
+        return float(cpu_times.user + cpu_times.system)
+
     def _sample_cpu_percent(self):
         if self._process is None:
             return np.nan
-        total = 0.0
-        try:
-            total += self._process.cpu_percent(interval=None)
-        except psutil.Error:
+
+        now = time.monotonic()
+        wall_delta = (
+            None
+            if self._last_cpu_sample_time is None
+            else now - self._last_cpu_sample_time
+        )
+        current_cpu_times = {}
+        cpu_time_delta = 0.0
+
+        # Compute CPU usage from process CPU-time deltas instead of
+        # psutil.cpu_percent(interval=None). cpu_percent is stateful per
+        # Process object, so rediscovering child processes on every sample can
+        # severely undercount multiprocessing workers.
+        for process in [self._process, *self._child_processes()]:
+            key = self._process_key(process)
+            if key is None:
+                continue
+            cpu_time = self._process_cpu_time(process)
+            if cpu_time is None:
+                continue
+            current_cpu_times[key] = cpu_time
+
+            previous_cpu_time = self._last_cpu_times.get(key)
+            if previous_cpu_time is not None:
+                cpu_time_delta += max(0.0, cpu_time - previous_cpu_time)
+
+        self._last_cpu_times = current_cpu_times
+        self._last_cpu_sample_time = now
+
+        if wall_delta is None or wall_delta <= 0:
+            self._last_cpu_sample_duration = np.nan
             return np.nan
-        for child in self._child_processes():
-            try:
-                total += child.cpu_percent(interval=None)
-            except psutil.Error:
-                pass
-        return total
+        self._last_cpu_sample_duration = wall_delta
+        return 100.0 * cpu_time_delta / wall_delta
 
     def _sample_memory_mb(self):
         if psutil is None:
             return np.nan
         try:
-            return psutil.virtual_memory().used / (1024.0 ** 2)
+            return psutil.virtual_memory().used / (1024.0**2)
         except psutil.Error:
             return np.nan
 
     def _run(self):
         while self._running:
-            self.cpu_samples.append(self._sample_cpu_percent())
-            self.memory_samples_mb.append(self._sample_memory_mb())
             time.sleep(self.interval)
+            if not self._running:
+                break
+            self.cpu_samples.append(self._sample_cpu_percent())
+            self.cpu_sample_durations.append(self._last_cpu_sample_duration)
+            self.memory_samples_mb.append(self._sample_memory_mb())
 
     def __enter__(self):
         if self._process is None:
             return self
         self.baseline_memory_mb = self._sample_memory_mb()
         self._sample_cpu_percent()
-        for child in self._child_processes():
-            try:
-                child.cpu_percent(interval=None)
-            except psutil.Error:
-                pass
         self._running = True
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._thread.start()
@@ -284,14 +322,29 @@ class ResourceUsageSampler:
         self._running = False
         if self._thread is not None:
             self._thread.join()
+        if self._process is not None:
+            self.cpu_samples.append(self._sample_cpu_percent())
+            self.cpu_sample_durations.append(self._last_cpu_sample_duration)
+            self.memory_samples_mb.append(self._sample_memory_mb())
 
     def summary(self):
         cpu_samples = np.asarray(self.cpu_samples, dtype=float)
-        cpu_samples = cpu_samples[np.isfinite(cpu_samples)]
+        cpu_durations = np.asarray(self.cpu_sample_durations, dtype=float)
+        cpu_mask = (
+            np.isfinite(cpu_samples)
+            & np.isfinite(cpu_durations)
+            & (cpu_durations > 0)
+        )
+        cpu_samples = cpu_samples[cpu_mask]
+        cpu_durations = cpu_durations[cpu_mask]
         memory_samples = np.asarray(self.memory_samples_mb, dtype=float)
         memory_samples = memory_samples[np.isfinite(memory_samples)]
 
-        mean_percent = float(np.mean(cpu_samples)) if cpu_samples.size > 0 else np.nan
+        mean_percent = (
+            float(np.average(cpu_samples, weights=cpu_durations))
+            if cpu_samples.size > 0
+            else np.nan
+        )
         peak_percent = float(np.max(cpu_samples)) if cpu_samples.size > 0 else np.nan
         memory_mean_mb = float(np.mean(memory_samples)) if memory_samples.size > 0 else np.nan
         memory_peak_mb = float(np.max(memory_samples)) if memory_samples.size > 0 else np.nan
@@ -303,8 +356,7 @@ class ResourceUsageSampler:
             "cpu_peak_percent": peak_percent,
             "effective_cores_mean": mean_percent / 100.0,
             "effective_cores_peak": peak_percent / 100.0,
-            # baseline_memory_mb is the system memory already in use at the moment the sampler starts.
-            "system_memory_baseline_mb": float(self.baseline_memory_mb), 
+            "system_memory_baseline_mb": float(self.baseline_memory_mb),
             "system_memory_mean_mb": memory_mean_mb,
             "system_memory_peak_mb": memory_peak_mb,
             "system_memory_mean_delta_mb": memory_mean_delta_mb,
