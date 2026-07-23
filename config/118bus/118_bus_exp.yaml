@@ -8,9 +8,9 @@ hidden_dim: 256
 num_layers: 2
 pretrain_epochs: 100
 early_stop_patience: 10
-dfl_epochs: 30
+dfl_epochs: 5
 batch_size: 32
-dfl_batch_size: 16
+dfl_batch_size: 32
 lr: 0.005
-dfl_lr: 0.0001
+dfl_lr: 0.00001
 dfl_loss_scale: 1000000.0

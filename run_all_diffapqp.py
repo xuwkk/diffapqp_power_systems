@@ -13,43 +13,48 @@ from finalert import notify
 # }
 
 group = {
-    "group_1": {
-        "solvers": ["Clarabel", "SCS"],
+    "group_0": {
+        "solvers": ["SCS", "OSQP", "QPALM"],
         "dfl_modes": ["closed-loop"],
-        "reduced_kkt_options": [True, False],
+        "reduced_kkt_options": [True],
         "warm_start_options": [False, True],
         "update_options": [False, True],
     },
-    # "group_2": {
-    #     "solvers": ["Clarabel", "SCS"],
-    #     "dfl_modes": ["counterfactual"],
-    #     "reduced_kkt_options": [False], # reduced_kkt is not supported for counterfactual mode
-    #     "warm_start_options": [True, False],
-    #     "update_options": [True, False],
-    # },
-    # # solvers not supported in cvxpylayers
-    # # set reduced_kkt = True
-    # "group_3": {
-    #     "solvers": ["OSQP"],
-    #     "dfl_modes": ["closed-loop"],
-    #     "reduced_kkt_options": [True],
-    #     "warm_start_options": [False, True],
-    #     "update_options": [False, True],
-    # },
-    # "group_4": {
-    #     "solvers": ["OSQP"],
-    #     "dfl_modes": ["counterfactual"],
-    #     "reduced_kkt_options": [False], # reduced_kkt is not supported for counterfactual mode
-    #     "warm_start_options": [False, True],   # only consider warm-update to save time
-    #     "update_options": [False, True],
-    # },
-    # "group_5": {
-    #     "solvers": ["Gurobi", "QPALM"],
-    #     "dfl_modes": ["closed-loop", "counterfactual"],
-    #     "reduced_kkt_options": [True],
-    #     "warm_start_options": [False, True],
-    #     "update_options": [False, True],
-    # },
+    "group_1": {
+        "solvers": ["Clarabel", "Gurobi"],
+        "dfl_modes": ["closed-loop"],
+        "reduced_kkt_options": [True],
+        "warm_start_options": [False, True],
+        "update_options": [False], # does not support update
+    },
+    "group_2": {
+        "solvers": ["SCS", "OSQP", "QPALM"],
+        "dfl_modes": ["counterfactual"],
+        "reduced_kkt_options": [False], # reduced_kkt is not supported for counterfactual mode
+        "warm_start_options": [False, True],
+        "update_options": [False, True],
+    },
+    "group_3": {
+        "solvers": ["Clarabel", "Gurobi"],
+        "dfl_modes": ["counterfactual"],
+        "reduced_kkt_options": [False], # reduced_kkt is not supported for counterfactual mode
+        "warm_start_options": [False, True],
+        "update_options": [False], # does not support update
+    },
+    "group_4": {
+        "solvers": ["Clarabel"],
+        "dfl_modes": ["closed-loop"],
+        "reduced_kkt_options": [False],
+        "warm_start_options": [True],
+        "update_options": [False],
+    },
+    "group_5": {
+        "solvers": ["SCS"],
+        "dfl_modes": ["closed-loop"],
+        "reduced_kkt_options": [False],
+        "warm_start_options": [True],
+        "update_options": [True],
+    }
 }
 
 notify("Start running all DiffAPQP experiments...")
@@ -67,6 +72,8 @@ for group_name, group_config in group.items():
             for reduced_kkt in reduced_kkt_options:
                 for warm_start in warm_start_options:
                     for update in update_options:
+                        
+                        notify(f"Running DiffAPQP experiments for group: {group_name} with solver: {solver} + dfl mode: {dfl_mode} + reduced_kkt: {reduced_kkt} + warm_start: {warm_start} + update: {update}")
 
                         cmd = [
                             "taskset", "-c", "0-31",
@@ -86,5 +93,6 @@ for group_name, group_config in group.items():
                         print("Running:", " ".join(cmd))
                         # subprocess.run(cmd, env=env, check=True)
                         subprocess.run(cmd, check=True)
-                        time.sleep(30)
-            notify(f"DiffAPQP experiments completed for solver: {solver} + dfl mode: {dfl_mode}")
+                        time.sleep(10)
+                
+    notify(f"DiffAPQP experiments completed for group: {group_name}")

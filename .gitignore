@@ -4,6 +4,9 @@ developer_note.md
 archived/
 *.png
 *.html
+*.env
+*.pdf
+*.pt
 
 # Python caches
 __pycache__/
