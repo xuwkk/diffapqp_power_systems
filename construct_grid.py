@@ -12,8 +12,7 @@ from gridforge.opt import Data, Grid
 from gridforge.plot import draw_grid_topology_interactive
 from tqdm import tqdm
 
-from optimization import build_dp_model
-from utils.optimization import collect_variable_values
+from utils.optimization import build_dp_model, collect_variable_values
 
 
 def rescale_line_limit(

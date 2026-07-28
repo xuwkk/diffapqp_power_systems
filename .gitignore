@@ -5,8 +5,21 @@ archived/
 *.png
 *.html
 *.env
+.env.*
 *.pdf
 *.pt
+
+# Credentials and private keys
+gurobi.lic
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
+*credentials*.json
+service-account*.json
+secrets/
 
 # Python caches
 __pycache__/
@@ -26,7 +39,12 @@ env/
 
 # Experiment outputs and datasets
 runs/
+test_grid_results/
 data/bus_data/
 data/118_bus_data/
 data/Data_public/
 *.zip
+
+# Test scripts
+test_diffapqp_valuelayer.py
+test_diffapqp_layer.py

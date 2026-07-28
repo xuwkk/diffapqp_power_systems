@@ -1,7 +1,7 @@
 """
 Test the grid configuration, data assignment, and optimization results
 It checks whether the generated grid and profiles are usable,
-then tests how forecast errors affect dispatch and redispatch cost.
+then tests how forecast errors (random, over, under) affect dispatch and redispatch cost.
 
 NOTE: the forecast error is artificially introduced to test the robustness of the optimization results.
 """
@@ -16,13 +16,12 @@ import yaml
 from gridforge.opt import Grid
 from tqdm import tqdm
 
-from optimization import build_dp_model, build_rd_model
-from utils.optimization import collect_variable_values
+from utils.optimization import build_dp_model, build_rd_model, collect_variable_values
 from utils.forecast_data import ContextWindowDataset
 
 PowerSignals = tuple[np.ndarray, np.ndarray, np.ndarray]
 
-SCENARIOS = ("true", "random", "over", "under")
+SCENARIOS = ("true", "random", "over", "under")  # data scenarios for optimizations
 FORECAST_SCENARIOS = ("random", "over", "under")
 REPORT_METRICS = (
     "objective",
@@ -56,7 +55,7 @@ def _summarize_config(workbook: dict[str, pd.DataFrame]) -> None:
     load_to_gen_ratio = total_load / total_gen
 
     print("\n=== Workbook summary ===")
-    print("[Capacity Only Not Actual Profiles]")
+    print("[From Grid XLSX File: Capacity Only Not Actual Profiles]")
     print(f"{'Total load PMAX':<38} {total_load:,.2f}")
     print(f"{'Total generation PMAX (all)':<38} {total_gen:,.2f}")
     print(f"{'  - Conventional gen PMAX':<38} {total_gen_conventional:,.2f}")
@@ -94,7 +93,8 @@ def _summarize_config(workbook: dict[str, pd.DataFrame]) -> None:
 
 
 def _aggregate_bus_profiles(data_dir: str) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Aggregate load/solar/wind profiles across all generated bus CSV files."""
+    """Aggregate load/solar/wind profiles across all generated bus CSV files.
+    The output is aggregated over all time steps."""
     aggregate = None
     for csv_path in sorted(Path(data_dir).glob("bus_*.csv")):
         bus_profile = pd.read_csv(csv_path)[["load", "solar", "wind"]].to_numpy()
@@ -259,7 +259,7 @@ def solve_two_step_optimization(
     *,
     solver: str = "GUROBI",
 ) -> dict[str, dict]:
-    """Solve DP on one input signal, then solve RD against true realized data."""
+    """Solve DP on single input signal, then solve RD against true realized data."""
     load_signal, solar_signal, wind_signal = forecast_signals
     load_true, solar_true, wind_true = true_signals
 
@@ -297,6 +297,7 @@ def run_optimization(
     daily_dataset: ContextWindowDataset,
     perturbation_ratio: float = 0.05,
     num_samples: int = 10,
+    solver: str = "GUROBI",
 ) -> tuple[
     dict[str, list[dict[str, dict]]],
     dict[str, list[dict[str, float]]],
@@ -311,7 +312,7 @@ def run_optimization(
         np.random.choice(len(daily_dataset), size=sample_count, replace=False).tolist()
     )
     print(
-        f"Running {len(sample_indices)} sampled {T}-hour windows "
+        f"Running {len(sample_indices)} sampled {T}-hour daily windows "
         f"from {len(daily_dataset)} daily candidates"
     )
 
@@ -351,6 +352,7 @@ def run_optimization(
                 redispatch_model,
                 forecast_signals,
                 true_signals,
+                solver=solver,
             )
             optimization_summaries[name].append(optimization_result)
 
@@ -358,20 +360,18 @@ def run_optimization(
 
 
 def main(args):
-    
-    config_excel_path = f"config/118bus/{args.name}.xlsx"
-    data_output_path = f"data/{args.name}_data"
 
-    # Experiment configuration
-    exp_config_path = f"config/118bus/{args.name}_exp.yaml"
-    with open(exp_config_path, "r", encoding="utf-8") as file:
+    with open(args.config, "r", encoding="utf-8") as file:
         exp_config = yaml.safe_load(file)
+    config_excel_path = exp_config["grid_xlsx_path"]
+    data_output_path = exp_config["data_dir"]
+    experiment_name = Path(config_excel_path).stem
     T = exp_config["T"]
     np.random.seed(exp_config["random_seed"])
 
     config_workbook = pd.read_excel(config_excel_path, sheet_name=None, engine="openpyxl")
     _summarize_config(config_workbook)
-    
+
     (
         aggregate_load_profile,   # per time step
         aggregate_solar_profile,  # per time step
@@ -387,14 +387,15 @@ def main(args):
 
     print(f"Hours with total generation-to-load ratio below 1: {no_ratio_smaller_than_1} (ideal value is 0)")
 
-    plot_path = f"data/{args.name}_ratio_histograms.png"
+    plot_path = Path("data") / f"{experiment_name}_ratio_histograms.png"
 
-    _save_ratio_histograms(
-        total_generation_to_load_ratio=total_generation_to_load_ratio,
-        renewable_to_load_ratio=renewable_to_load_ratio,
-        output_path=plot_path,
-    )
-    print(f"Saved histogram report to {plot_path}")
+    if args.save_results:
+        _save_ratio_histograms(
+            total_generation_to_load_ratio=total_generation_to_load_ratio,
+            renewable_to_load_ratio=renewable_to_load_ratio,
+            output_path=plot_path,
+        )
+        print(f"Saved histogram report to {plot_path}")
 
     grid = Grid(config_excel_path, verbose=args.verbose)
     daily_dataset = ContextWindowDataset(config_excel_path, data_output_path, T=T, rolling=False)
@@ -404,10 +405,11 @@ def main(args):
         daily_dataset,
         perturbation_ratio=args.perturbation_ratio,
         num_samples=args.num_samples,
+        solver=args.solver,
     )
 
     if args.save_results:
-        saving_dir = Path("test_grid_results") / args.name
+        saving_dir = Path("test_grid_results") / experiment_name
         saving_dir.mkdir(parents=True, exist_ok=True)
         result_filenames = {
             "true": "true_result.pkl",
@@ -428,7 +430,8 @@ def main(args):
 if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser()
-    parser.add_argument("--name", type=str, default="118_bus")
+    parser.add_argument("--config", default="config/118bus/118_bus_exp.yaml")
+    parser.add_argument("--solver", default="GUROBI")
     parser.add_argument("--verbose", action="store_true", default=False)
     parser.add_argument("--perturbation-ratio", type=float, default=0.08)
     parser.add_argument("--num-samples", type=int, default=5)
